@@ -66,7 +66,7 @@ upstream full bank-account number and retain only masked/summary bank details.
 - Fetches **customer profile** (holder, name, email, phone, physical address) as diagnostic sensors.
 - **Auto-discovers** linked municipal accounts at setup — single account picked automatically, multi-account setups get a dropdown.
 - Fetches payment history, debit orders, and batch orders.
-- Exposes local-first and portal PDF URLs for downloadable bills.
+- Caches bill PDFs privately and serves them through signed, authenticated Home Assistant links.
 - Supports once-off batch payment submission and single debit-order submission via Home Assistant services.
 - Exposes A.1.2 Block residential tariff (Excl/Incl VAT) sourced from the Ekurhuleni Schedule 2 PDF (manual refresh).
 - Exposes debug attributes for submit response and API row counts.

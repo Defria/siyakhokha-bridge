@@ -86,7 +86,7 @@ views:
               <td align="left">{{ loop.index }}</td>
               <td align="left">{{ bill.BillDate | default('—') }}</td>
               <td align="right">R{{ (bill.BillAmount | default(0) | float(0)) | round(2) }}</td>
-              <td align="center">{% if bill.DownloadAvailable | default(false) %}<a href="{{ bill.LocalPdfUrl | default(bill.HaPdfUrl) }}" target="_blank" rel="noopener" download>📄 View</a>{% else %}—{% endif %}</td>
+              <td align="center">{% if bill.DownloadAvailable | default(false) %}<a href="{{ bill.HaPdfUrl }}" target="_blank" rel="noopener" download>📄 View</a>{% else %}—{% endif %}</td>
               <td align="center">{% if bill.DownloadAvailable | default(false) and bill.PortalPdfUrl %}<a href="{{ bill.PortalPdfUrl }}" target="_blank" rel="noopener">🌐 Open</a>{% else %}—{% endif %}</td>
             </tr>
             {% endfor %}

@@ -195,7 +195,7 @@ views:
               <td align="left">{{ loop.index }}</td>
               <td align="left">{{ bill.BillDate | default('—') }}</td>
               <td align="right">{% set amt = bill.BillAmount | default(0) | float(0) %}{% if amt < 0 %}<font color="#4CAF50"><b>R{{ amt | round(2) }}</b></font>{% elif amt == 0 %}<font color="#999999"><b>R0.00</b></font>{% else %}<font color="#EF5350"><b>R{{ amt | round(2) }}</b></font>{% endif %}</td>
-              <td align="center">{% if bill.DownloadAvailable | default(false) %}<a href="{{ bill.LocalPdfUrl | default(bill.HaPdfUrl) }}" target="_blank" rel="noopener" download>View</a>{% else %}—{% endif %}</td>
+              <td align="center">{% if bill.DownloadAvailable | default(false) %}<a href="{{ bill.HaPdfUrl }}" target="_blank" rel="noopener" download>View</a>{% else %}—{% endif %}</td>
               <td align="center">{% if bill.DownloadAvailable | default(false) and bill.PortalPdfUrl %}<a href="{{ bill.PortalPdfUrl }}" target="_blank" rel="noopener">Open</a>{% else %}—{% endif %}</td>
             </tr>
             {% endfor %}
@@ -273,11 +273,11 @@ views:
             {% if b.DownloadAvailable | default(false) %}
             <tr>
               <td align="left">View PDF</td>
-              <td align="left"><a href="{{ b.LocalPdfUrl | default(b.HaPdfUrl) }}" target="_blank">View</a></td>
+              <td align="left"><a href="{{ b.HaPdfUrl }}" target="_blank">View</a></td>
             </tr>
             <tr>
               <td align="left">Download PDF</td>
-              <td align="left"><a href="{{ b.LocalPdfUrl | default(b.HaPdfUrl) }}" target="_blank" rel="noopener">Download</a></td>
+              <td align="left"><a href="{{ b.HaPdfUrl }}" target="_blank" rel="noopener">Download</a></td>
             </tr>
             {% if b.PortalPdfUrl %}
             <tr>

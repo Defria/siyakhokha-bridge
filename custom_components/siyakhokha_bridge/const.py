@@ -2,6 +2,9 @@
 
 DOMAIN = "siyakhokha_bridge"
 
+DOCUMENT_URL = "/api/siyakhokha_bridge/{entry_id}/{document_id}.pdf"
+LATEST_DOCUMENT_ID = "latest"
+
 CONF_USERNAME = "username"
 CONF_PASSWORD = "password"
 CONF_ACCOUNT_NUMBER = "account_number"

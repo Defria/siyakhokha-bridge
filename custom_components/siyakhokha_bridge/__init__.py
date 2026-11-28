@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import shutil
 from datetime import datetime
 from typing import Any
 
@@ -9,11 +11,12 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 import voluptuous as vol
 
-from aiohttp import web
 from homeassistant.helpers import config_validation as cv
 
 from .const import DOMAIN, PLATFORMS
 from .coordinator import SiyakhokhaCoordinator
+from .documents import remove_legacy_public_cache
+from .http import SiyakhokhaDocumentView
 
 SERVICE_REFRESH = "refresh"
 SERVICE_REFRESH_TARIFFS = "refresh_tariffs"
@@ -21,9 +24,15 @@ SERVICE_SUBMIT_BATCH_PAYMENT = "submit_batch_payment"
 SERVICE_SUBMIT_SINGLE_DEBIT_ORDER = "submit_single_debit_order"
 SERVICE_SUBMIT_SINGLE_DEBIT_ORDER_SIMPLE = "submit_single_debit_order_simple"
 
+_LOGGER = logging.getLogger(__name__)
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})
+    if not hass.data[DOMAIN].get("view_registered"):
+        hass.http.register_view(SiyakhokhaDocumentView(hass))
+        hass.data[DOMAIN]["view_registered"] = True
+        await _async_remove_legacy_public_cache(hass)
     entry.async_on_unload(entry.add_update_listener(async_update_options))
 
     merged_data = dict(entry.data)
@@ -335,110 +344,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             ),
         )
 
-    if not hass.data[DOMAIN].get("view_registered"):
-        from homeassistant.components.http import HomeAssistantView
-
-        class SiyakhokhaPdfView(HomeAssistantView):
-            url = "/api/siyakhokha_bridge/{entry_id}/{identification}.pdf"
-            name = "api:siyakhokha_bridge:pdf"
-            requires_auth = True
-
-            def __init__(self, _hass: HomeAssistant) -> None:
-                self.hass = _hass
-
-            async def get(
-                self, request: web.Request, entry_id: str, identification: str
-            ) -> web.StreamResponse:
-                coordinator_item: SiyakhokhaCoordinator | None = self.hass.data[
-                    DOMAIN
-                ].get(entry_id)
-                if coordinator_item is None:
-                    return web.Response(status=404, text="Integration entry not found")
-
-                await coordinator_item.async_request_refresh()
-                rows = (
-                    coordinator_item.data.get("rows", [])
-                    if coordinator_item.data
-                    else []
-                )
-                target = None
-                for row in rows:
-                    if str(row.get("IdentificationNumber")) == identification:
-                        target = row
-                        break
-
-                if not target:
-                    return web.Response(status=404, text="Bill not found")
-
-                token = str(target.get("DownloadLink", "")).strip()
-                if not token or token.upper() == "UNPAYABLE":
-                    return web.Response(
-                        status=404, text="Bill PDF not available for this record"
-                    )
-
-                try:
-                    pdf_bytes = await self.hass.async_add_executor_job(
-                        coordinator_item.api.download_bill, token
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    return web.Response(status=502, text=f"Failed to fetch PDF: {exc}")
-
-                return web.Response(
-                    body=pdf_bytes,
-                    content_type="application/pdf",
-                    headers={
-                        "Content-Disposition": (
-                            f'inline; filename="siyakhokha_{identification}.pdf"'
-                        )
-                    },
-                )
-
-        class SiyakhokhaLatestPdfView(HomeAssistantView):
-            url = "/api/siyakhokha_bridge/{entry_id}/latest.pdf"
-            name = "api:siyakhokha_bridge:latest_pdf"
-            requires_auth = True
-
-            def __init__(self, _hass: HomeAssistant) -> None:
-                self.hass = _hass
-
-            async def get(
-                self, request: web.Request, entry_id: str
-            ) -> web.StreamResponse:
-                coordinator_item: SiyakhokhaCoordinator | None = self.hass.data[
-                    DOMAIN
-                ].get(entry_id)
-                if coordinator_item is None:
-                    return web.Response(status=404, text="Integration entry not found")
-
-                await coordinator_item.async_request_refresh()
-                local_url = coordinator_item.data.get("latest_local_pdf_url")
-                if not local_url:
-                    return web.Response(status=404, text="No local PDF available")
-
-                local_path = self.hass.config.path(local_url.replace("/local/", "www/"))
-                if not local_path or not local_path.endswith(".pdf"):
-                    return web.Response(status=404, text="Invalid local PDF path")
-
-                try:
-                    with open(local_path, "rb") as fh:
-                        pdf_bytes = fh.read()
-                except FileNotFoundError:
-                    return web.Response(status=404, text="Local PDF file not found")
-
-                return web.Response(
-                    body=pdf_bytes,
-                    content_type="application/pdf",
-                    headers={
-                        "Content-Disposition": 'inline; filename="latest_bill.pdf"'
-                    },
-                )
-
-        hass.http.register_view(SiyakhokhaPdfView(hass))
-        hass.http.register_view(SiyakhokhaLatestPdfView(hass))
-        hass.data[DOMAIN]["view_registered"] = True
-
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+async def _async_remove_legacy_public_cache(hass: HomeAssistant) -> None:
+    legacy_root = hass.config.path("www", DOMAIN)
+    removed = await hass.async_add_executor_job(remove_legacy_public_cache, legacy_root)
+    if removed:
+        _LOGGER.warning(
+            "Removed %s bill PDF(s) from the public folder %s left by an older version",
+            removed,
+            legacy_root,
+        )
 
 
 async def async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -471,3 +389,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ):
             hass.services.async_remove(DOMAIN, SERVICE_SUBMIT_SINGLE_DEBIT_ORDER_SIMPLE)
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await hass.async_add_executor_job(
+        shutil.rmtree, hass.config.path(DOMAIN, entry.entry_id), True
+    )

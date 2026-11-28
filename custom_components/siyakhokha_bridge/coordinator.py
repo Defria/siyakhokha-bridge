@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
-import re
-import json
 from datetime import datetime, timedelta
 from typing import Any
 
+from homeassistant.components.http.auth import async_sign_path
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -23,10 +23,19 @@ from .const import (
     CONF_USERNAME,
     DEFAULT_TARIFF_AUTO_REFRESH,
     DEFAULT_TARIFF_REFRESH_HOURS,
+    DOCUMENT_URL,
     DOMAIN,
+    LATEST_DOCUMENT_ID,
 )
+from .documents import document_id, is_valid_pdf, write_pdf_atomically
 
 _LOGGER = logging.getLogger(__name__)
+
+SIGNED_URL_GRACE = timedelta(days=2)
+
+
+class DocumentNotFound(Exception):
+    """Raised when a bill PDF is not registered for this entry."""
 
 
 class SiyakhokhaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -36,12 +45,13 @@ class SiyakhokhaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.entry_id = entry_id
         self._entry_data = entry_data
         self.api: SiyakhokhaApi | None = None
-        self._pdf_dir = hass.config.path("www", "siyakhokha_bridge", entry_id)
+        self._document_dir = hass.config.path(DOMAIN, entry_id)
+        self._documents: dict[str, str] = {}
+        self._latest_document_id: str | None = None
         self._storage_dir = hass.config.path(".storage")
         self._tariff_cache_file = os.path.join(
             self._storage_dir, f"{DOMAIN}_{entry_id}_tariffs.json"
         )
-        self._latest_local_pdf_url: str | None = None
         self._last_batch_submit_response: dict[str, Any] | None = None
         self._tariff_data: dict[str, Any] = {
             "status": "never_refreshed",
@@ -159,9 +169,6 @@ class SiyakhokhaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if self.api is None:
                 self.api = SiyakhokhaApi(self._entry_data[CONF_BASE_URL])
 
-            os.makedirs(self._pdf_dir, exist_ok=True)
-            self._latest_local_pdf_url = None
-
             self.api.login(
                 self._entry_data[CONF_USERNAME], self._entry_data[CONF_PASSWORD]
             )
@@ -248,55 +255,13 @@ class SiyakhokhaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if self._is_tariff_refresh_due():
                 self._refresh_tariffs_sync(reason="auto")
 
-            filtered: list[dict[str, Any]] = []
-            for r in all_rows:
-                if str(r.get("AccountNumber", "")) != str(
-                    self._entry_data[CONF_ACCOUNT_NUMBER]
-                ):
-                    continue
-                item = dict(r)
-                token = str(item.get("DownloadLink", "")).strip()
-                if token and token.upper() != "UNPAYABLE":
-                    item["DownloadAvailable"] = True
-                    item["PortalPdfUrl"] = (
-                        f"{self._entry_data[CONF_BASE_URL]}/Report/GenerateBill?q={token}"
-                    )
-                    ident = item.get("IdentificationNumber")
-                    if ident:
-                        item["HaPdfUrl"] = (
-                            f"/api/siyakhokha_bridge/{self.entry_id}/{ident}.pdf"
-                        )
-                    else:
-                        item["HaPdfUrl"] = None
-
-                    bill_date = str(item.get("BillDate", "")).strip()
-                    safe_date = (
-                        re.sub(r"[^0-9-]", "", bill_date) if bill_date else "unknown"
-                    )
-                    file_name = f"{safe_date}.pdf"
-                    file_path = os.path.join(self._pdf_dir, file_name)
-                    local_url = f"/local/siyakhokha_bridge/{self.entry_id}/{file_name}"
-
-                    if not os.path.exists(file_path) or os.path.getsize(file_path) == 0:
-                        pdf_bytes = self.api.download_bill(token)
-                        with open(file_path, "wb") as pdf_file:
-                            pdf_file.write(pdf_bytes)
-
-                    item["LocalPdfPath"] = file_path
-                    item["LocalPdfUrl"] = local_url
-                    if self._latest_local_pdf_url is None:
-                        self._latest_local_pdf_url = local_url
-                else:
-                    item["DownloadAvailable"] = False
-                    item["PortalPdfUrl"] = None
-                    item["HaPdfUrl"] = None
-                    item["LocalPdfPath"] = None
-                    item["LocalPdfUrl"] = None
-                filtered.append(item)
+            filtered = self._prepare_bill_rows(all_rows)
             return {
                 "total": total_rows if total_rows > 0 else len(filtered),
                 "rows": filtered,
-                "latest_local_pdf_url": self._latest_local_pdf_url,
+                "latest_document_path": self._document_path_url(
+                    self._latest_document_id
+                ),
                 "payment_history": payment_history,
                 "debit_orders": debit_orders,
                 "batch_orders": batch_orders,
@@ -314,9 +279,95 @@ class SiyakhokhaCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             }
 
         try:
-            return await self.hass.async_add_executor_job(_sync_load)
+            data = await self.hass.async_add_executor_job(_sync_load)
         except SiyakhokhaApiError as exc:
             raise UpdateFailed(str(exc)) from exc
+        return self._sign_document_urls(data)
+
+    def _document_path_url(self, doc_id: str | None) -> str | None:
+        if doc_id is None:
+            return None
+        return DOCUMENT_URL.format(entry_id=self.entry_id, document_id=doc_id)
+
+    def _document_file(self, doc_id: str) -> str:
+        return os.path.join(self._document_dir, f"{doc_id}.pdf")
+
+    def _cache_document(self, doc_id: str, token: str) -> str:
+        path = self._document_file(doc_id)
+        if not is_valid_pdf(path):
+            if self.api is None:
+                raise SiyakhokhaApiError("API client is not initialised.")
+            write_pdf_atomically(path, self.api.download_bill(token))
+        return path
+
+    def _prepare_bill_rows(
+        self, all_rows: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        target_account = str(self._entry_data[CONF_ACCOUNT_NUMBER])
+        documents: dict[str, str] = {}
+        latest_document_id: str | None = None
+        rows: list[dict[str, Any]] = []
+
+        for raw in all_rows:
+            if str(raw.get("AccountNumber", "")) != target_account:
+                continue
+            item = dict(raw)
+            token = str(item.get("DownloadLink", "")).strip()
+            doc_id = None
+            if token and token.upper() != "UNPAYABLE":
+                doc_id = document_id(
+                    item.get("IdentificationNumber") or item.get("BillDate")
+                )
+
+            if doc_id is None:
+                item["DownloadAvailable"] = False
+                item["PortalPdfUrl"] = None
+                item["HaPdfUrl"] = None
+                rows.append(item)
+                continue
+
+            documents[doc_id] = token
+            latest_document_id = latest_document_id or doc_id
+            item["DownloadAvailable"] = True
+            item["PortalPdfUrl"] = (
+                f"{self._entry_data[CONF_BASE_URL]}/Report/GenerateBill?q={token}"
+            )
+            item["HaPdfUrl"] = self._document_path_url(doc_id)
+            try:
+                self._cache_document(doc_id, token)
+            except (SiyakhokhaApiError, OSError, ValueError) as exc:
+                _LOGGER.warning("Could not cache bill %s: %s", doc_id, exc)
+            rows.append(item)
+
+        self._documents = documents
+        self._latest_document_id = latest_document_id
+        return rows
+
+    def _sign_document_urls(self, data: dict[str, Any]) -> dict[str, Any]:
+        lifetime = self.update_interval + SIGNED_URL_GRACE
+
+        def sign(path: str | None) -> str | None:
+            if not path:
+                return None
+            return async_sign_path(self.hass, path, lifetime, use_content_user=True)
+
+        for row in data.get("rows", []):
+            row["HaPdfUrl"] = sign(row.get("HaPdfUrl"))
+            row["LocalPdfUrl"] = row["HaPdfUrl"]
+        data["latest_local_pdf_url"] = sign(data.get("latest_document_path"))
+        return data
+
+    async def async_get_document(self, doc_id: str) -> tuple[str, str]:
+        """Return the cached PDF path and download name, fetching it if needed."""
+        if doc_id == LATEST_DOCUMENT_ID and self._latest_document_id:
+            doc_id = self._latest_document_id
+        token = self._documents.get(doc_id)
+        if token is None:
+            raise DocumentNotFound(doc_id)
+        path = await self.hass.async_add_executor_job(
+            self._cache_document, doc_id, token
+        )
+        return path, f"siyakhokha_{doc_id}.pdf"
 
     def mark_batch_submit_response(self, payload: dict[str, Any]) -> None:
         self._last_batch_submit_response = {

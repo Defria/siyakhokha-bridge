@@ -152,12 +152,7 @@ class SiyakhokhaBillSensor(CoordinatorEntity[SiyakhokhaCoordinator], SensorEntit
             latest = rows[0]
             return latest.get("BillDate")
         if self._field.key == "latest_bill_pdf_url":
-            if not rows:
-                return None
-            for row in rows:
-                if row.get("DownloadAvailable"):
-                    return row.get("LocalPdfUrl") or row.get("PortalPdfUrl")
-            return None
+            return data.get("latest_document_path")
         if self._field.key == "last_batch_submit_status":
             info = data.get("last_batch_submit_response") or {}
             return info.get("status", "never_submitted")

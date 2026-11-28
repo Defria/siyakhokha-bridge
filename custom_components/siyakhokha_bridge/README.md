@@ -167,19 +167,22 @@ Sourced from `/api/mobile/customer` (attached to each linked account). Marked as
 
 ## PDF viewing and download URL
 
-The integration now exposes Home Assistant-authenticated PDF URLs for each downloadable bill.
+Bill PDFs are cached privately under the Home Assistant config folder in
+`siyakhokha_bridge/<entry_id>/` and are only served to signed-in users.
 
 For each bill row attribute:
 
 - `DownloadAvailable`: `true/false`
-- `PortalPdfUrl`: direct Siyakhokha portal URL
-- `HaPdfUrl`: Home Assistant proxied URL (recommended)
+- `HaPdfUrl`: signed Home Assistant link to the cached PDF (use this in dashboards)
+- `LocalPdfUrl`: same as `HaPdfUrl`, kept for existing dashboards
+- `PortalPdfUrl`: direct Siyakhokha portal URL (requires a portal login)
 
-Example proxied URL format:
+The underlying route is `/api/siyakhokha_bridge/<entry_id>/<IdentificationNumber>.pdf`,
+and `/api/siyakhokha_bridge/<entry_id>/latest.pdf` returns the newest bill. Signed links
+work in a plain `<a href>` and expire two days after the next scheduled refresh.
 
-- `/api/siyakhokha_bridge/<entry_id>/<IdentificationNumber>.pdf`
-
-`latest_downloadable_pdf_url` is also exposed in sensor attributes for quick access.
+The `Latest Bill PDF URL` sensor state holds the unsigned route.
+`latest_downloadable_pdf_url` holds the signed link for quick access.
 
 `latest_downloadable_portal_pdf_url` is exposed for direct portal links.
 
@@ -190,18 +193,9 @@ Example proxied URL format:
 
 Use this to verify submitted once-off batch payments and their latest statuses.
 
-PDF files are also cached locally under Home Assistant `www/siyakhokha_bridge/<entry_id>/`.
-Each bill row includes:
-
-- `LocalPdfPath`
-- `LocalPdfUrl` (for example `/local/siyakhokha_bridge/<entry_id>/2026-02-26.pdf`)
-
-Remote links are still exposed in parallel:
-
-- `PortalPdfUrl`
-- `HaPdfUrl`
-
-`latest_downloadable_local_pdf_url` is exposed in sensor attributes for the newest local copy.
+Releases before 0.3.2 stored PDFs in `www/siyakhokha_bridge/`, which Home Assistant serves
+without authentication at `/local/`. On startup the integration deletes those PDFs and removes
+the folder if it is empty. Removing the integration entry also deletes its private PDF cache.
 
 `button.open_latest_downloadable_bill` creates a persistent notification with a clickable PDF link.
 
